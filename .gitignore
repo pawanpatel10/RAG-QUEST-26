@@ -1,0 +1,14 @@
+# Environment & secrets
+.env
+
+# Dataset & generated indexes
+data/
+storage/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/

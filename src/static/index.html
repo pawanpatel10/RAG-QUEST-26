@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MWI Assistant</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell drawer-collapsed">
+    <!-- Minimal Left Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-title">MWI Assistant</span>
+        <span id="index-pill" class="status-dot">Checking...</span>
+      </div>
+
+      <div class="sidebar-section">
+        <label class="field-label" for="provider-select">Provider</label>
+        <select id="provider-select" class="input-control"></select>
+        <p id="provider-note" class="helper-text"></p>
+
+        <div id="model-group" class="hidden">
+          <label class="field-label" for="model-input">Model</label>
+          <input id="model-input" class="input-control" type="text" placeholder="Model name" />
+        </div>
+
+        <div id="apikey-group" class="hidden">
+          <label class="field-label" for="apikey-input">API Key (session only)</label>
+          <input id="apikey-input" class="input-control" type="password" placeholder="Paste API key (or set in .env)" />
+        </div>
+      </div>
+
+      <details class="sidebar-section" open>
+        <summary class="section-summary">Data Sources</summary>
+        <div class="checkbox-list">
+          <label class="check-item"><input type="checkbox" value="documents" checked /> Documents (PDF, DOCX, MD, TXT)</label>
+          <label class="check-item"><input type="checkbox" value="sql" checked /> SQLite Database</label>
+          <label class="check-item"><input type="checkbox" value="logs" checked /> System Logs</label>
+          <label class="check-item"><input type="checkbox" value="emails" checked /> Emails</label>
+          <label class="check-item"><input type="checkbox" value="slack" checked /> Slack</label>
+        </div>
+      </details>
+
+      <div class="sidebar-section">
+        <div class="field-label">Suggested Questions</div>
+        <div class="sample-list">
+          <button class="sample-btn" data-q="What is the platform fee for Super-Crown gifts and what are the Partner vs Affiliate ad revenue splits?">Super-Crown &amp; ad revenue splits</button>
+          <button class="sample-btn" data-q="What is the Velocity-Based Micro-Transaction Circuit Breaker threshold and how long is the SEV-1 breach notification window?">Anti-fraud threshold &amp; SEV-1 SLA</button>
+          <button class="sample-btn" data-q="What caused INC-2026-020 on ingest-bom-03 and which build was rolled back?">INC-2026-020 root cause</button>
+          <button class="sample-btn" data-q="Who is EMP-015 and what permissions or incidents are associated with them?">Investigate EMP-015</button>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <span id="index-stats" class="footer-stat"></span>
+        <button id="rebuild-btn" class="btn-ghost" type="button">Rebuild Index</button>
+      </div>
+    </aside>
+
+    <!-- Centered Minimal Chat Area -->
+    <main class="chat-main">
+      <header class="topbar">
+        <span class="topbar-title">Enterprise RAG Chatbot</span>
+        <button id="toggle-evidence-btn" class="btn-ghost" type="button">
+          Sources <span id="evidence-count" class="count-badge">0</span>
+        </button>
+      </header>
+
+      <div id="chat-stream" class="chat-stream">
+        <div class="welcome-card">
+          <h2>Ask anything about MWI</h2>
+          <p>Answers are strictly grounded in the indexed PDFs, documents, database, logs, emails, and Slack messages. Select a free provider on the left or run offline with zero API keys.</p>
+        </div>
+      </div>
+
+      <div class="composer-wrap">
+        <form id="chat-form" class="composer">
+          <textarea id="question-input" rows="1" placeholder="Ask a question..."></textarea>
+          <button id="send-btn" class="btn-send" type="submit">Send</button>
+        </form>
+      </div>
+    </main>
+
+    <!-- Slide-over Minimal Evidence Drawer -->
+    <aside id="evidence-drawer" class="evidence-drawer">
+      <div class="drawer-header">
+        <span>Verified Sources</span>
+        <button id="close-drawer-btn" class="btn-icon" type="button" aria-label="Close">×</button>
+      </div>
+      <div id="evidence-list" class="evidence-list">
+        <p class="empty-note">Ask a question to inspect retrieved source excerpts.</p>
+      </div>
+    </aside>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

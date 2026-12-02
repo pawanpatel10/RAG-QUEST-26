@@ -141,20 +141,25 @@ function getEnabledSources() {
 function updateProviderUI() {
   const selected = providersCache.find((p) => p.id === providerSelect.value);
   if (!selected) return;
-  providerNote.textContent = selected.notes;
   modelInput.value = selected.default_model;
   if (selected.id === "extractive") {
+    providerNote.textContent = selected.notes;
     modelGroup.classList.add("hidden");
     apikeyGroup.classList.add("hidden");
   } else if (selected.id === "ollama") {
+    providerNote.textContent = selected.notes;
     modelGroup.classList.remove("hidden");
     apikeyGroup.classList.add("hidden");
+  } else if (selected.configured_in_env) {
+    providerNote.textContent = "Using API key configured in .env.";
+    modelGroup.classList.remove("hidden");
+    apikeyGroup.classList.add("hidden");
+    apikeyInput.value = "";
   } else {
+    providerNote.textContent = selected.notes;
     modelGroup.classList.remove("hidden");
     apikeyGroup.classList.remove("hidden");
-    apikeyInput.placeholder = selected.configured_in_env
-      ? "Configured in .env (or override)"
-      : "Paste free API key (or set in .env)";
+    apikeyInput.placeholder = "Paste free API key (or set in .env)";
   }
 }
 

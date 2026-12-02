@@ -9,6 +9,7 @@ from typing import Iterable
 
 import docx
 import pymupdf as fitz
+import pymupdf4llm
 
 
 @dataclass
@@ -73,7 +74,12 @@ def load_pdf_chunks(path: Path, chunk_size: int, overlap: int) -> list[DocumentC
     try:
         for page_idx in range(len(doc)):
             page_num = page_idx + 1
-            page_text = doc[page_idx].get_text("text") or ""
+            try:
+                page_text = pymupdf4llm.to_markdown(doc, pages=[page_idx]) or ""
+            except Exception:
+                page_text = ""
+            if not page_text.strip():
+                page_text = doc[page_idx].get_text("text") or ""
             page_text = _clean_text(page_text)
             if not page_text:
                 continue

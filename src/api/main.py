@@ -102,8 +102,9 @@ def get_providers() -> dict[str, Any]:
         if p["id"] == "ollama":
             item["available"] = ollama_up
         providers.append(item)
+    default_cfg = resolve_llm_config()
     return {
-        "default_provider": settings.llm_provider,
+        "default_provider": default_cfg.provider,
         "providers": providers,
     }
 

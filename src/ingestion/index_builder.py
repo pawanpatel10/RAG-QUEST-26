@@ -8,10 +8,10 @@ import re
 from pathlib import Path
 from typing import Any
 
-import faiss
 import numpy as np
 from rank_bm25 import BM25Okapi
 from sentence_transformers import SentenceTransformer
+import faiss
 
 from src.config import settings
 from src.ingestion.comms_loader import load_email_chunks, load_slack_chunks

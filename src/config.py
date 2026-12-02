@@ -41,7 +41,7 @@ class Settings:
     gemini_model: str = field(default_factory=lambda: os.getenv("GEMINI_MODEL", "gemini-2.5-flash"))
 
     groq_api_key: str = field(default_factory=lambda: os.getenv("GROQ_API_KEY", ""))
-    groq_model: str = field(default_factory=lambda: os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"))
+    groq_model: str = field(default_factory=lambda: os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b"))
 
     openrouter_api_key: str = field(default_factory=lambda: os.getenv("OPENROUTER_API_KEY", ""))
     openrouter_model: str = field(
@@ -70,7 +70,7 @@ class Settings:
     top_k_retrieval: int = field(default_factory=lambda: int(os.getenv("TOP_K_RETRIEVAL", "12")))
     top_k_context: int = field(default_factory=lambda: int(os.getenv("TOP_K_CONTEXT", "8")))
     min_retrieval_score: float = field(
-        default_factory=lambda: float(os.getenv("MIN_RETRIEVAL_SCORE", "0.52"))
+        default_factory=lambda: float(os.getenv("MIN_RETRIEVAL_SCORE", "0.32"))
     )
     max_agent_steps: int = field(default_factory=lambda: int(os.getenv("MAX_AGENT_STEPS", "5")))
 

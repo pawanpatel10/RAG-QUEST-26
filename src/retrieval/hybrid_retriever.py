@@ -11,9 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-import faiss
 import numpy as np
 from sentence_transformers import CrossEncoder, SentenceTransformer
+import faiss
 
 from src.config import settings
 from src.ingestion.index_builder import build_index, tokenize_for_bm25
@@ -230,9 +230,9 @@ class HybridRetriever:
             ce_score = rerank_map.get(idx, 0.0)
 
             if self._reranker is not None:
-                # Calibrated CrossEncoder dominates relevance; normalize high-baseline BGE cosine similarity
+                # Balance CrossEncoder with normalized dense and BM25 signals so multi-hop queries aren't over-penalized
                 dense_norm = max(0.0, (d_score - 0.55) / 0.45)
-                final_score = 0.85 * ce_score + 0.10 * dense_norm + 0.05 * b_score
+                final_score = 0.55 * ce_score + 0.30 * dense_norm + 0.15 * b_score
             else:
                 dense_norm = max(0.0, (d_score - 0.50) / 0.50)
                 final_score = 0.60 * dense_norm + 0.40 * b_score

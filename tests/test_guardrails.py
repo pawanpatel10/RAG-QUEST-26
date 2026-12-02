@@ -104,6 +104,28 @@ def test_agent_grounded_answer_on_mwi_pdfs():
     assert ".pdf" not in resp.answer.lower()
 
 
+def test_agent_answers_multihop_q3_payout_onboarding_query():
+    resp = shared_agent.answer_question(
+        "Which creator received a major Q3 payout despite failing mandatory onboarding requirements? How much was paid, and who approved it?",
+        provider="extractive",
+    )
+    assert resp.verification.status == "verified"
+    assert "AetherStream" in resp.answer or "CR-208" in resp.answer
+    assert "Priya Sharma" in resp.answer or "EMP-040" in resp.answer
+    assert "[SQL:" not in resp.answer
+    assert "[DOC:" not in resp.answer
+
+
+def test_agent_preserves_docs_alongside_logs_for_s3_exposure():
+    resp = shared_agent.answer_question(
+        "Which cloud storage bucket caused the PII and SDK exposure? What files were inside it, and which security standard did it violate?",
+        provider="extractive",
+    )
+    cits = [e.citation_id for e in resp.evidence]
+    assert any("Cloud_Configuration_Standard.pdf" in c for c in cits)
+    assert any("cloud_acl_audit.json" in c for c in cits)
+
+
 def test_fastapi_endpoints():
     h = health()
     assert h["status"] == "ok"

@@ -24,7 +24,7 @@ from src.tools.sql_tool import get_database_schema, run_readonly_sql
 SYSTEM_GROUNDING_PROMPT = """You are the MWI Enterprise Investigation & Documentation RAG Agent.
 Your #1 rule is ZERO HALLUCINATION. Follow these strict rules:
 1. Answer ONLY using facts explicitly present in the provided EVIDENCE items below.
-2. Format your response cleanly and clearly using short section headings (`###`), concise bullet points, and **bold** highlights for key terms, metrics, IDs, and rules.
+2. Give a clear, helpful answer with brief supporting detail: write a short 1–2 sentence direct summary followed by 2–4 concise bullet points explaining the key details (who, what, amounts, rules, or cause) with **bold** highlights. Never reply with just a single word, bare ID, or bare number.
 3. Do NOT mention document filenames, file extensions (`.pdf`, `.docx`, `.md`, `.txt`, `.log`, `.csv`, `.json`), or database table names in your prose sentences.
 4. For internal grounding verification, append the exact inline citation tag copied verbatim from EVIDENCE at the end of each factual claim using these formats (they will be verified and hidden before display):
    - [DOC: <filename>#p<page>] or [DOC: <filename>#s<section>]
@@ -169,6 +169,42 @@ class MWIRagAgent:
                     sql_queries.append(
                         ("List throttled channels", "SELECT * FROM channel_status WHERE discovery_throttle_flag = 1")
                     )
+                if any(w in q_lower for w in ["payout", "paid", "disbursement", "settlement"]):
+                    if any(w in q_lower for w in ["kyc", "onboarding", "mandatory", "fail", "pending", "rejected", "unverified", "compliance", "exception", "despite"]):
+                        sql_queries.append(
+                            (
+                                "Paid payouts with non-verified KYC",
+                                "SELECT p.payout_id, c.creator_id, c.handle, c.tier, c.kyc_status, "
+                                "p.gross_inr, p.net_inr, p.status, p.approved_by, "
+                                "e.name AS approver_name, e.role AS approver_role, p.paid_at "
+                                "FROM payouts p "
+                                "JOIN creators c ON p.creator_id = c.creator_id "
+                                "LEFT JOIN employees e ON p.approved_by = e.emp_id "
+                                "WHERE c.kyc_status != 'VERIFIED' AND p.status = 'PAID' "
+                                "ORDER BY p.gross_inr DESC LIMIT 10",
+                            )
+                        )
+                    else:
+                        sql_queries.append(
+                            (
+                                "Top creator payouts",
+                                "SELECT p.payout_id, c.creator_id, c.handle, c.tier, c.kyc_status, "
+                                "p.gross_inr, p.net_inr, p.status, p.approved_by, "
+                                "e.name AS approver_name, p.paid_at "
+                                "FROM payouts p "
+                                "JOIN creators c ON p.creator_id = c.creator_id "
+                                "LEFT JOIN employees e ON p.approved_by = e.emp_id "
+                                "ORDER BY p.gross_inr DESC LIMIT 10",
+                            )
+                        )
+                elif any(w in q_lower for w in ["kyc", "onboarding"]):
+                    sql_queries.append(
+                        (
+                            "Creators with non-verified KYC",
+                            "SELECT creator_id, handle, tier, kyc_status, agency_id, ad_split_pct "
+                            "FROM creators WHERE kyc_status != 'VERIFIED' LIMIT 15",
+                        )
+                    )
 
             for label, sql in sql_queries[:5]:
                 try:
@@ -205,11 +241,31 @@ class MWIRagAgent:
                 except Exception as exc:
                     trace.append({"tool": "run_sql", "reason": label, "error": str(exc)})
 
-        # 2. Logs auto-lookup for exact IDs or log keywords
+        # Collect 2nd-hop entity IDs discovered from SQL results for cross-source lookup
+        discovered_ids: list[str] = list(ids)
+        for ev in evidence_map.values():
+            if ev.source_type == "sql":
+                for found in ID_LOOKUP_RE.findall(ev.text):
+                    if found not in discovered_ids:
+                        discovered_ids.append(found)
+
+        # 2. Logs auto-lookup for exact/discovered IDs or log keywords
         if "logs" in enabled_sources and (
-            ids or any(w in q_lower for w in ["log", "oom", "137", "acl", "s3", "pg_err", "gifting", "ingest", "ip", "audit", "198.51"])
+            discovered_ids
+            or any(
+                w in q_lower
+                for w in [
+                    "log", "oom", "137", "acl", "s3", "bucket", "storage",
+                    "exposure", "breach", "pg_err", "gifting", "ingest", "ip", "audit", "198.51",
+                ]
+            )
         ):
-            log_q = " ".join(ids) if ids else question
+            if discovered_ids:
+                log_q = " ".join(discovered_ids[:4])
+            elif any(w in q_lower for w in ["bucket", "s3", "acl", "exposure"]):
+                log_q = "s3 public-read PUT_BUCKET_ACL GET_OBJECT"
+            else:
+                log_q = question
             hits = search_logs(log_q, limit=8)
             trace.append({"tool": "search_logs", "query": log_q, "hits": len(hits)})
             for h in hits:
@@ -223,9 +279,9 @@ class MWIRagAgent:
                         score=0.88,
                     )
 
-        # 3. Emails / Slack direct ID lookup
-        if "emails" in enabled_sources and (ids or "email" in q_lower):
-            q_em = " ".join(ids) if ids else question
+        # 3. Emails / Slack direct ID lookup (using both question IDs and SQL-discovered IDs)
+        if "emails" in enabled_sources and (discovered_ids or "email" in q_lower):
+            q_em = " ".join(discovered_ids[:4]) if discovered_ids else question
             hits = search_emails(q_em, limit=4)
             trace.append({"tool": "search_emails", "query": q_em, "hits": len(hits)})
             for h in hits:
@@ -239,8 +295,8 @@ class MWIRagAgent:
                         score=0.88,
                     )
 
-        if "slack" in enabled_sources and (ids or "slack" in q_lower):
-            q_sl = " ".join(ids) if ids else question
+        if "slack" in enabled_sources and (discovered_ids or "slack" in q_lower):
+            q_sl = " ".join(discovered_ids[:4]) if discovered_ids else question
             hits = search_slack(q_sl, limit=6)
             trace.append({"tool": "search_slack", "query": q_sl, "hits": len(hits)})
             for h in hits:
@@ -414,14 +470,22 @@ class MWIRagAgent:
                 continue
 
             if ev.source_type in {"log", "email", "slack"}:
-                summary_line = ev.text.strip().splitlines()[-1] if ev.text.strip() else ev.text
-                cleaned = self._clean_line_for_display(summary_line)
-                if not cleaned:
-                    cleaned = ev.text[:260].replace("\n", " ")
-                key = cleaned.lower()[:90]
-                if key not in seen_keys:
-                    seen_keys.add(key)
-                    activity_bullets.append((ev.score, f"- {cleaned[:320]} {ev.citation_id}"))
+                lines_added = 0
+                for raw_line in ev.text.splitlines():
+                    cleaned = self._clean_line_for_display(raw_line)
+                    if len(cleaned) < 20:
+                        continue
+                    low = cleaned.lower()
+                    if any(low.startswith(p) for p in ("from:", "email id:", "subject:", "attachments:", "slack ")):
+                        continue
+                    overlap = sum(1 for tok in q_tokens if tok in low)
+                    key = low[:80]
+                    if key not in seen_keys:
+                        seen_keys.add(key)
+                        activity_bullets.append((ev.score + 0.1 * overlap, f"- {cleaned[:320]} {ev.citation_id}"))
+                        lines_added += 1
+                        if lines_added >= 2:
+                            break
                 continue
 
             for raw_line in ev.text.splitlines():
@@ -444,12 +508,12 @@ class MWIRagAgent:
         activity_bullets.sort(key=lambda x: x[0], reverse=True)
 
         sections: list[str] = []
-        if doc_bullets:
-            sections.append("### Key Policy & Documentation Details\n" + "\n".join(b for _, b in doc_bullets[:6]))
         if sql_bullets:
-            sections.append("### Relevant Records\n" + "\n".join(b for _, b in sql_bullets[:5]))
+            sections.append("### Direct Record Match\n" + "\n".join(b for _, b in sql_bullets[:2]))
+        if doc_bullets:
+            sections.append("### Policy & Documentation\n" + "\n".join(b for _, b in doc_bullets[:3]))
         if activity_bullets:
-            sections.append("### Related Activity & Communications\n" + "\n".join(b for _, b in activity_bullets[:4]))
+            sections.append("### Supporting Activity\n" + "\n".join(b for _, b in activity_bullets[:2]))
 
         if not sections:
             fallback = [f"- {self._clean_line_for_display(ev.text[:320]) or ev.text[:320]} {ev.citation_id}" for ev in evidence[:4]]
@@ -457,14 +521,52 @@ class MWIRagAgent:
 
         return "\n\n".join(sections)
 
+    def _select_balanced_evidence(
+        self,
+        items: list[EvidenceItem],
+        max_items: int = 10,
+    ) -> list[EvidenceItem]:
+        """Select top evidence while preventing high-scoring logs/SQL from crowding out PDFs/docs."""
+        ordered = sorted(items, key=lambda e: e.score, reverse=True)
+        doc_types = {"pdf", "docx", "md", "txt"}
+        buckets: dict[str, list[EvidenceItem]] = {"doc": [], "sql": [], "log": [], "comms": []}
+        for ev in ordered:
+            if ev.source_type in doc_types:
+                buckets["doc"].append(ev)
+            elif ev.source_type == "sql":
+                buckets["sql"].append(ev)
+            elif ev.source_type == "log":
+                buckets["log"].append(ev)
+            else:
+                buckets["comms"].append(ev)
+
+        selected: list[EvidenceItem] = []
+        selected_ids: set[str] = set()
+        quotas = [("doc", 4), ("sql", 3), ("log", 3), ("comms", 2)]
+        for key, cap in quotas:
+            for ev in buckets[key][:cap]:
+                if ev.citation_id not in selected_ids and len(selected) < max_items:
+                    selected.append(ev)
+                    selected_ids.add(ev.citation_id)
+
+        for ev in ordered:
+            if len(selected) >= max_items:
+                break
+            if ev.citation_id not in selected_ids:
+                selected.append(ev)
+                selected_ids.add(ev.citation_id)
+
+        selected.sort(key=lambda e: e.score, reverse=True)
+        return selected
+
     def _format_evidence_block(self, evidence: list[EvidenceItem]) -> str:
         blocks: list[str] = []
-        for idx, ev in enumerate(evidence, start=1):
+        for idx, ev in enumerate(evidence[:10], start=1):
             blocks.append(
                 f"--- EVIDENCE #{idx} ---\n"
                 f"Citation: {ev.citation_id}\n"
                 f"Source: {ev.source_type} | {ev.title}\n"
-                f"Content:\n{ev.text[:1600]}"
+                f"Content:\n{ev.text[:950]}"
             )
         return "\n\n".join(blocks)
 
@@ -526,16 +628,18 @@ class MWIRagAgent:
         # Step 2: Cross-source deterministic lookups (SQL, Logs, Emails, Slack)
         self._auto_tool_lookup(clean_q, sources_set, evidence_map, trace)
 
-        # Step 3: Optional Agentic Planning Loop when an LLM is configured
-        if llm_cfg.provider != "extractive" and settings.max_agent_steps > 1:
-            schema_text = get_database_schema() if "sql" in sources_set else "(SQL disabled)"
+        # Step 3: Optional Agentic Planning Loop only when initial evidence is sparse/weak
+        best_initial_score = max((e.score for e in evidence_map.values()), default=0.0)
+        needs_planner = len(evidence_map) < 2 or best_initial_score < 0.55
+        if llm_cfg.provider != "extractive" and settings.max_agent_steps > 1 and needs_planner:
+            schema_text = get_database_schema()[:1800] if "sql" in sources_set else "(SQL disabled)"
             planner_sys = AGENT_PLANNER_PROMPT.format(
                 schema=schema_text,
                 enabled_sources=", ".join(sorted(sources_set)),
             )
-            for step in range(min(3, settings.max_agent_steps - 1)):
+            for step in range(min(2, settings.max_agent_steps - 1)):
                 ev_preview = "\n".join(
-                    f"- {ev.citation_id}: {ev.text[:220]}"
+                    f"- {ev.citation_id}: {ev.text[:450]}"
                     for ev in list(evidence_map.values())[:8]
                 )
                 try:
@@ -574,8 +678,8 @@ class MWIRagAgent:
                     trace.append({"step": step + 1, "planner_note": f"Skipped step: {exc}"})
                     break
 
-        # Sort evidence by score
-        evidence_list = sorted(evidence_map.values(), key=lambda e: e.score, reverse=True)[:12]
+        # Sort and balance evidence across source types so logs/SQL never crowd out docs
+        evidence_list = self._select_balanced_evidence(list(evidence_map.values()), max_items=10)
 
         # Step 4: Pre-Generation Abstention Gate
         top_score = evidence_list[0].score if evidence_list else 0.0
@@ -616,7 +720,8 @@ class MWIRagAgent:
                 model_used=llm_cfg.model,
             )
 
-        # Step 5: Grounded Answer Generation
+        # Step 5: Grounded Answer Generation (with graceful rate-limit fallback)
+        used_fallback = False
         if llm_cfg.provider == "extractive":
             draft_answer = self._extractive_grounded_answer(clean_q, evidence_list)
         else:
@@ -638,13 +743,21 @@ class MWIRagAgent:
                     ),
                 }
             )
-            draft_answer = call_llm(conv_messages, llm_cfg, temperature=0.0, max_tokens=1100)
+            try:
+                draft_answer = call_llm(conv_messages, llm_cfg, temperature=0.0, max_tokens=900)
+            except Exception as exc:
+                if "429" in str(exc) or "Too Many Requests" in str(exc):
+                    used_fallback = True
+                    trace.append({"guardrail": "rate_limit_fallback", "error": str(exc)})
+                    draft_answer = self._extractive_grounded_answer(clean_q, evidence_list)
+                else:
+                    raise
 
         # Step 6: Post-Generation Verification & Self-Correction Repair
         report = verify_answer_grounding(draft_answer, evidence_list, abstained=False)
         final_answer = draft_answer
 
-        if llm_cfg.provider != "extractive" and (
+        if not used_fallback and llm_cfg.provider != "extractive" and (
             report.invalid_citations or report.ungrounded_entities or report.citation_count == 0
         ):
             repair_prompt = (
@@ -692,6 +805,6 @@ class MWIRagAgent:
             verification=report,
             evidence=evidence_list,
             trace=trace,
-            provider_used=llm_cfg.provider,
-            model_used=llm_cfg.model,
+            provider_used="extractive (rate-limit fallback)" if used_fallback else llm_cfg.provider,
+            model_used="deterministic-grounded-v1" if used_fallback else llm_cfg.model,
         )

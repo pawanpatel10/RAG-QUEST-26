@@ -85,6 +85,85 @@ class MWIRagAgent:
     def __init__(self, retriever: HybridRetriever | None = None) -> None:
         self.retriever = retriever or HybridRetriever()
 
+    def _decompose_query(self, question: str) -> list[str]:
+        """Split compound multi-part questions into focused sub-queries (zero LLM calls)."""
+        queries = [question]
+        # Split on question marks or ', and which/what/who/how/when/where'
+        parts = re.split(
+            r"\?\s+|;\s+|,\s+and\s+(?=(?:which|what|who|how|when|where)\b)|\s+and\s+(?=(?:which|what|who)\b)",
+            question,
+            flags=re.IGNORECASE,
+        )
+        for p in parts:
+            cleaned = p.strip(" ?.,;")
+            if len(cleaned) >= 12 and cleaned.lower() != question.lower():
+                queries.append(cleaned)
+        # Deduplicate preserving order, max 3 queries total
+        seen: set[str] = set()
+        unique: list[str] = []
+        for q in queries:
+            k = q.lower()
+            if k not in seen:
+                seen.add(k)
+                unique.append(q)
+            if len(unique) >= 3:
+                break
+        return unique
+
+    def _maybe_run_analytical_sql(
+        self,
+        question: str,
+        llm_cfg: LLMConfig,
+        enabled_sources: set[str],
+        evidence_map: dict[str, EvidenceItem],
+        trace: list[dict[str, Any]],
+    ) -> None:
+        """Run a single lightweight Text-to-SQL query for aggregation/counting questions."""
+        if llm_cfg.provider == "extractive" or "sql" not in enabled_sources:
+            return
+        if any(ev.source_type == "sql" for ev in evidence_map.values()):
+            return
+        q_lower = question.lower()
+        agg_triggers = (
+            "how many", "total ", "count ", "sum ", "average", "avg ",
+            "highest", "lowest", "most ", "top ", "revenue", "transactions",
+        )
+        if not any(t in q_lower for t in agg_triggers):
+            return
+
+        schema_text = get_database_schema()[:2200]
+        sql_prompt = (
+            "Write ONE valid read-only SQLite SELECT query to answer the quantitative part of this question.\n"
+            "Return ONLY the raw SQL query (no markdown, no explanation). If the question is not answerable from the schema, reply NONE.\n\n"
+            f"Schema:\n{schema_text}"
+        )
+        try:
+            raw_sql = call_llm(
+                [
+                    {"role": "system", "content": sql_prompt},
+                    {"role": "user", "content": question},
+                ],
+                llm_cfg,
+                temperature=0.0,
+                max_tokens=180,
+            )
+            cleaned = raw_sql.strip().strip("`").replace("sql\n", "").strip()
+            if not cleaned or cleaned.upper() == "NONE":
+                return
+            res = run_readonly_sql(cleaned, max_rows=15)
+            trace.append({"tool": "analytical_sql", "query": cleaned, "rows": res["row_count"]})
+            for idx, row in enumerate(res["rows"]):
+                cit = res["citations"][idx] if idx < len(res["citations"]) else f"[SQL: analytics:row_{idx+1}]"
+                evidence_map[cit] = EvidenceItem(
+                    citation_id=cit,
+                    source_type="sql",
+                    title="Analytical SQL Result",
+                    text=json.dumps(row, ensure_ascii=False),
+                    score=0.90,
+                )
+        except Exception as exc:
+            trace.append({"tool": "analytical_sql", "skipped": str(exc)})
+
     def _source_types_for_docs(self, enabled_sources: set[str]) -> list[str]:
         types: list[str] = []
         if "documents" in enabled_sources:
@@ -598,35 +677,48 @@ class MWIRagAgent:
         trace: list[dict[str, Any]] = []
         evidence_map: dict[str, EvidenceItem] = {}
 
-        # Step 1: Hybrid Retrieval over indexed docs/comms
+        # Step 1: Multi-clause Hybrid Retrieval over indexed docs/comms
         doc_source_types = self._source_types_for_docs(sources_set)
-        retrieved_chunks = []
+        sub_queries = self._decompose_query(clean_q)
         if doc_source_types:
-            retrieved_chunks = self.retriever.retrieve(
-                clean_q,
-                source_types=doc_source_types,
-                top_k=settings.top_k_context,
-            )
+            total_hits = 0
+            best_sub_score = 0.0
+            for sq in sub_queries:
+                per_q_k = settings.top_k_context if sq == clean_q else max(4, settings.top_k_context // 2)
+                hits = self.retriever.retrieve(
+                    sq,
+                    source_types=doc_source_types,
+                    top_k=per_q_k,
+                )
+                total_hits += len(hits)
+                if hits:
+                    best_sub_score = max(best_sub_score, hits[0].final_score)
+                for ch in hits:
+                    if ch.final_score >= settings.min_retrieval_score:
+                        prev = evidence_map.get(ch.citation_id)
+                        if prev is None or ch.final_score > prev.score:
+                            evidence_map[ch.citation_id] = EvidenceItem(
+                                citation_id=ch.citation_id,
+                                source_type=ch.source_type,
+                                title=f"{ch.source_file} — {ch.section_title}",
+                                text=ch.text,
+                                score=ch.final_score,
+                            )
             trace.append(
                 {
                     "tool": "hybrid_retrieve",
+                    "sub_queries": sub_queries,
                     "source_types": doc_source_types,
-                    "hits": len(retrieved_chunks),
-                    "top_score": round(retrieved_chunks[0].final_score, 4) if retrieved_chunks else 0.0,
+                    "hits": total_hits,
+                    "top_score": round(best_sub_score, 4),
                 }
             )
-            for ch in retrieved_chunks:
-                if ch.final_score >= settings.min_retrieval_score:
-                    evidence_map[ch.citation_id] = EvidenceItem(
-                        citation_id=ch.citation_id,
-                        source_type=ch.source_type,
-                        title=f"{ch.source_file} — {ch.section_title}",
-                        text=ch.text,
-                        score=ch.final_score,
-                    )
 
         # Step 2: Cross-source deterministic lookups (SQL, Logs, Emails, Slack)
         self._auto_tool_lookup(clean_q, sources_set, evidence_map, trace)
+
+        # Step 2b: Analytical Text-to-SQL for quantitative/aggregation questions
+        self._maybe_run_analytical_sql(clean_q, llm_cfg, sources_set, evidence_map, trace)
 
         # Step 3: Optional Agentic Planning Loop only when initial evidence is sparse/weak
         best_initial_score = max((e.score for e in evidence_map.values()), default=0.0)

@@ -126,6 +126,14 @@ def test_agent_preserves_docs_alongside_logs_for_s3_exposure():
     assert any("cloud_acl_audit.json" in c for c in cits)
 
 
+def test_query_decomposition_splits_compound_questions():
+    sub = shared_agent._decompose_query(
+        "Which cloud storage bucket caused the exposure? What files were inside it, and which security standard did it violate?"
+    )
+    assert len(sub) == 3
+    assert any("security standard" in s.lower() for s in sub)
+
+
 def test_fastapi_endpoints():
     h = health()
     assert h["status"] == "ok"
